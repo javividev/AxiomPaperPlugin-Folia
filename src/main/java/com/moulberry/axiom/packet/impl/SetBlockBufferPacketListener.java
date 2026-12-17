@@ -10,7 +10,7 @@ import com.moulberry.axiom.restrictions.AxiomPermission;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.protocol.game.ClientboundChunksBiomesPacket;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
@@ -42,7 +42,7 @@ public class SetBlockBufferPacketListener implements PacketHandler {
         return true;
     }
 
-    public void onReceive(Player player, RegistryFriendlyByteBuf friendlyByteBuf) {
+    public void onReceive(Player player, FriendlyByteBuf friendlyByteBuf) {
         ServerPlayer serverPlayer = ((CraftPlayer)player).getHandle();
         MinecraftServer server = serverPlayer.level().getServer();
         if (server == null) return;
@@ -135,9 +135,16 @@ public class SetBlockBufferPacketListener implements PacketHandler {
 
                 Registry<Biome> registry = registryOptional.get();
 
+                BiomeBuffer scaledBiomeBuffer;
+                if (this.plugin.getProtocolVersionFor(player.getUUID()) < 778) {
+                    scaledBiomeBuffer = biomeBuffer.scaleUp4x();
+                } else {
+                    scaledBiomeBuffer = biomeBuffer;
+                }
+
                 Map<Long, List<BiomeEntry>> biomesByChunk = new HashMap<>();
-                biomeBuffer.forEachEntry((x, y, z, biome) -> {
-                    long chunkKey = ChunkPos.pack(x >> 2, z >> 2);
+                scaledBiomeBuffer.forEachEntry((x, y, z, biome) -> {
+                    long chunkKey = ChunkPos.pack(x >> 4, z >> 4);
                     biomesByChunk.computeIfAbsent(chunkKey, k -> new ArrayList<>()).add(new BiomeEntry(x, y, z, biome));
                 });
 
@@ -150,7 +157,7 @@ public class SetBlockBufferPacketListener implements PacketHandler {
                             Set<LevelChunk> changedChunks = new HashSet<>();
 
                             for (BiomeEntry entry : chunkBiomes) {
-                                int cy = entry.y >> 2;
+                                int cy = entry.y >> 4;
                                 if (cy < minSection || cy > maxSection) {
                                     continue;
                                 }
@@ -164,9 +171,9 @@ public class SetBlockBufferPacketListener implements PacketHandler {
                                     PalettedContainer<Holder<Biome>> container = (PalettedContainer<Holder<Biome>>) section.getBiomes();
 
                                     if (!Integration.canPlaceBlock(player.getBukkitEntity(),
-                                        new Location(player.getBukkitEntity().getWorld(), (entry.x<<2)+1, (entry.y<<2)+1, (entry.z<<2)+1))) continue;
+                                        new Location(player.getBukkitEntity().getWorld(), entry.x, entry.y, entry.z))) continue;
 
-                                    container.set(entry.x & 3, entry.y & 3, entry.z & 3, holder.get());
+                                    container.set(entry.x & 15, entry.y & 15, entry.z & 15, holder.get());
                                     changedChunks.add(chunk);
                                 }
                             }

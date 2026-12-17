@@ -4,6 +4,7 @@ import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 import com.moulberry.axiom.AxiomPaper;
 import com.moulberry.axiom.AxiomReflection;
+import com.moulberry.axiom.NetworkHelper;
 import com.moulberry.axiom.integration.Integration;
 import com.moulberry.axiom.integration.coreprotect.CoreProtectIntegration;
 import com.moulberry.axiom.packet.PacketHandler;
@@ -13,7 +14,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.core.IdMapper;
 import net.minecraft.core.SectionPos;
-import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
@@ -46,7 +47,6 @@ import org.bukkit.event.block.Action;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.jetbrains.annotations.Nullable;
 
-import java.lang.reflect.InvocationTargetException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -75,7 +75,7 @@ public class SetBlockPacketListener implements PacketHandler {
     }
 
     @Override
-    public void onReceive(Player bukkitPlayer, RegistryFriendlyByteBuf friendlyByteBuf) {
+    public void onReceive(Player bukkitPlayer, FriendlyByteBuf friendlyByteBuf) {
         if (!this.plugin.canUseAxiom(bukkitPlayer, AxiomPermission.BUILD_PLACE)) {
             return;
         }
@@ -85,15 +85,12 @@ public class SetBlockPacketListener implements PacketHandler {
         }
 
         // Read packet
-        IntFunction<Map<BlockPos, BlockState>> mapFunction = this.plugin.limitCollection(Maps::newLinkedHashMapWithExpectedSize);
         IdMapper<BlockState> registry = this.plugin.getBlockRegistry(bukkitPlayer.getUniqueId());
-        Map<BlockPos, BlockState> blocks = friendlyByteBuf.readMap(mapFunction,
-                buf -> buf.readBlockPos(), buf -> buf.readById(registry::byIdOrThrow));
+        Map<BlockPos, BlockState> blocks = NetworkHelper.readLinkedHashMap(friendlyByteBuf, buf -> buf.readBlockPos(), buf -> buf.readById(registry::byIdOrThrow), this.plugin.getPacketCollectionReadLimit());
         boolean updateNeighbors = friendlyByteBuf.readBoolean();
         Set<BlockPos> preventUpdatesAt = Set.of();
         if (updateNeighbors) {
-            IntFunction<Set<BlockPos>> setFunction = this.plugin.limitCollection(Sets::newHashSetWithExpectedSize);
-            preventUpdatesAt = friendlyByteBuf.readCollection(setFunction, buf -> buf.readBlockPos());
+            preventUpdatesAt = NetworkHelper.readLinkedHashSet(friendlyByteBuf, buf -> buf.readBlockPos(), this.plugin.getPacketCollectionReadLimit());
         }
 
         if (this.plugin.logLargeBlockBufferChanges() && blocks.size() > 64) {
@@ -102,7 +99,7 @@ public class SetBlockPacketListener implements PacketHandler {
 
         int reason = friendlyByteBuf.readVarInt();
         boolean breaking = friendlyByteBuf.readBoolean();
-        BlockHitResult blockHit = friendlyByteBuf.readBlockHitResult();
+        BlockHitResult blockHit = NetworkHelper.readBlockHitResult(friendlyByteBuf);
         InteractionHand hand = friendlyByteBuf.readEnum(InteractionHand.class);
         int sequenceId = friendlyByteBuf.readVarInt();
 
@@ -368,33 +365,6 @@ public class SetBlockPacketListener implements PacketHandler {
             oceanFloor.update(x, by, z, blockState);
             worldSurface.update(x, by, z, blockState);
 
-            if (blockState.hasBlockEntity()) {
-                BlockEntity blockEntity = chunk.getBlockEntity(blockPos, LevelChunk.EntityCreationType.CHECK);
-
-                if (blockEntity == null) {
-                    // There isn't a block entity here, create it!
-                    blockEntity = ((EntityBlock)block).newBlockEntity(blockPos, blockState);
-                    if (blockEntity != null) {
-                        chunk.addAndRegisterBlockEntity(blockEntity);
-                    }
-                } else if (blockEntity.getType().isValid(blockState)) {
-                    // Block entity is here and the type is correct
-                    // Just update the state and ticker and move on
-                    blockEntity.setBlockState(blockState);
-                    AxiomReflection.updateBlockEntityTicker(chunk, blockEntity);
-                } else {
-                    // Block entity type isn't correct, we need to recreate it
-                    chunk.removeBlockEntity(blockPos);
-
-                    blockEntity = ((EntityBlock)block).newBlockEntity(blockPos, blockState);
-                    if (blockEntity != null) {
-                        chunk.addAndRegisterBlockEntity(blockEntity);
-                    }
-                }
-            } else if (old.hasBlockEntity()) {
-                chunk.removeBlockEntity(blockPos);
-            }
-
             // Mark block changed
             level.getChunkSource().blockChanged(blockPos);
 
@@ -406,12 +376,39 @@ public class SetBlockPacketListener implements PacketHandler {
                 level.getChunkSource().getLightEngine().checkBlock(blockPos);
             }
 
+            // Remove block entity if block type changes
+            if (!old.is(block) && old.hasBlockEntity() && !blockState.shouldChangedStateKeepBlockEntity(old)) {
+                chunk.removeBlockEntity(blockPos);
+            }
+
             // Update Poi
             Optional<Holder<PoiType>> newPoi = PoiTypes.forState(blockState);
             Optional<Holder<PoiType>> oldPoi = PoiTypes.forState(old);
             if (!Objects.equals(oldPoi, newPoi)) {
                 if (oldPoi.isPresent()) level.getPoiManager().remove(blockPos);
                 if (newPoi.isPresent()) level.getPoiManager().add(blockPos, newPoi.get());
+            }
+
+            if (blockState.hasBlockEntity()) {
+                BlockEntity blockEntity = chunk.getBlockEntity(blockPos, LevelChunk.EntityCreationType.CHECK);
+
+                // Remove old block entity if it isn't valid
+                if (blockEntity != null && !blockEntity.isValidBlockState(blockState)) {
+                    chunk.removeBlockEntity(blockPos);
+                    blockEntity = null;
+                }
+
+                if (blockEntity == null) {
+                    // There isn't a block entity here, create it!
+                    blockEntity = ((EntityBlock)block).newBlockEntity(blockPos, blockState);
+                    if (blockEntity != null) {
+                        chunk.addAndRegisterBlockEntity(blockEntity);
+                    }
+                } else {
+                    // Block entity is here and the type is correct
+                    blockEntity.setBlockState(blockState);
+                    AxiomReflection.updateBlockEntityTicker(chunk, blockEntity);
+                }
             }
 
             if (CoreProtectIntegration.isEnabled()) {

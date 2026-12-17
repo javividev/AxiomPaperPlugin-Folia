@@ -77,7 +77,6 @@ public class SetBlockBufferOperation implements PendingOperation {
 
     @Override
     public void tick(ServerLevel level) {
-        BlockPos.MutableBlockPos blockPos = new BlockPos.MutableBlockPos();
         WorldExtension extension = WorldExtension.get(level);
 
         BlockState emptyState = BlockBuffer.EMPTY_STATE;
@@ -149,7 +148,7 @@ public class SetBlockBufferOperation implements PendingOperation {
             int cz = chunk.locZ;
             Bukkit.getRegionScheduler().run(AxiomPaper.PLUGIN, level.getWorld(), cx, cz, t -> {
                 try {
-                    this.applyBlockBufferToChunk(level, extension, blockPos, chunk, emptyState);
+                    this.applyBlockBufferToChunk(level, extension, new BlockPos.MutableBlockPos(), chunk, emptyState);
                 } catch (Throwable err) {
                     AxiomPaper.PLUGIN.getLogger().severe("SetBlockBuffer failed on region thread: " + (err.getMessage() != null ? err.getMessage() : err.getClass().getSimpleName()));
                     err.printStackTrace();
@@ -170,6 +169,22 @@ public class SetBlockBufferOperation implements PendingOperation {
         }
 
         this.finished = true;
+    }
+
+    private static boolean isWrongThread(Throwable t) {
+        String name = t.getClass().getName();
+        return name.contains("WrongThreadException") || name.contains("TickThread");
+    }
+
+    private static void removeBlockEntity(LevelChunk chunk, BlockPos pos) {
+        try {
+            chunk.removeBlockEntity(pos);
+        } catch (Throwable t) {
+            if (!isWrongThread(t)) {
+                throw t;
+            }
+            chunk.blockEntities.remove(pos);
+        }
     }
 
     private void applyBlockBufferToChunk(ServerLevel level, WorldExtension extension, BlockPos.MutableBlockPos blockPos, LevelChunk chunk, BlockState emptyState) {
@@ -260,6 +275,11 @@ public class SetBlockBufferOperation implements PendingOperation {
                             worldSurface.update(x, by, z, blockState);
 
                             chunkLightChanged |= LightEngine.hasDifferentLightProperties(old, blockState);
+
+                            // Remove block entity if block type changes
+                            if (!old.is(block) && old.hasBlockEntity() && !blockState.shouldChangedStateKeepBlockEntity(old)) {
+                                removeBlockEntity(chunk, blockPos);
+                            }
                         }
 
                         if (blockState.hasBlockEntity()) {
@@ -267,40 +287,29 @@ public class SetBlockBufferOperation implements PendingOperation {
 
                             BlockEntity blockEntity = chunk.getBlockEntity(blockPos, LevelChunk.EntityCreationType.CHECK);
 
-                            if (blockEntity == null) {
-                                blockEntity = ((EntityBlock)block).newBlockEntity(blockPos, blockState);
-                                if (blockEntity != null) {
-                                    chunk.addAndRegisterBlockEntity(blockEntity);
-                                }
-                            } else if (blockEntity.getType().isValid(blockState)) {
-                                blockEntity.setBlockState(blockState);
-                                AxiomReflection.updateBlockEntityTicker(chunk, blockEntity);
-                            } else {
-                                try {
-                                    chunk.removeBlockEntity(blockPos);
-                                } catch (Throwable err) {
-                                    if (!err.getClass().getName().contains("WrongThreadException") && !err.getClass().getName().contains("TickThread")) {
-                                        throw err;
-                                    }
-                                    try {
-                                        chunk.blockEntities.remove(blockPos);
-                                    } catch (Throwable ignored) {}
-                                }
+                            // Remove old block entity if it isn't valid
+                            if (blockEntity != null && !blockEntity.isValidBlockState(blockState)) {
+                                removeBlockEntity(chunk, blockPos);
+                                blockEntity = null;
+                            }
 
+                            if (blockEntity == null) {
                                 blockEntity = ((EntityBlock)block).newBlockEntity(blockPos, blockState);
                                 if (blockEntity != null) {
                                     try {
                                         chunk.addAndRegisterBlockEntity(blockEntity);
                                     } catch (Throwable t2) {
-                                        if (!t2.getClass().getName().contains("WrongThreadException") && !t2.getClass().getName().contains("TickThread")) {
+                                        if (!isWrongThread(t2)) {
                                             throw t2;
                                         }
-                                        try {
-                                            chunk.blockEntities.put(blockPos, blockEntity);
-                                        } catch (Throwable ignored) {}
+                                        chunk.blockEntities.put(blockPos.immutable(), blockEntity);
                                     }
                                 }
+                            } else {
+                                blockEntity.setBlockState(blockState);
+                                AxiomReflection.updateBlockEntityTicker(chunk, blockEntity);
                             }
+
                             if (blockEntity != null && blockEntityChunkMap != null) {
                                 if (blockEntity instanceof GameMasterBlock && !player.canUseGameMasterBlocks()) {
                                     this.sendGameMasterBlockWarning.set(true);
@@ -313,17 +322,6 @@ public class SetBlockBufferOperation implements PendingOperation {
                                         chunkChanged = true;
                                     }
                                 }
-                            }
-                        } else if (old.hasBlockEntity()) {
-                            try {
-                                chunk.removeBlockEntity(blockPos);
-                            } catch (Throwable err) {
-                                if (!err.getClass().getName().contains("WrongThreadException") && !err.getClass().getName().contains("TickThread")) {
-                                    throw err;
-                                }
-                                try {
-                                    chunk.blockEntities.remove(blockPos);
-                                } catch (Throwable ignored) {}
                             }
                         }
 

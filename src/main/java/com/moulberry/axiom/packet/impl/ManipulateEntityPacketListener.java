@@ -2,6 +2,7 @@ package com.moulberry.axiom.packet.impl;
 
 import com.moulberry.axiom.AxiomPaper;
 import com.moulberry.axiom.NbtSanitization;
+import com.moulberry.axiom.NetworkHelper;
 import com.moulberry.axiom.event.AxiomAfterManipulateEntityEvent;
 import com.moulberry.axiom.event.AxiomManipulateEntityEvent;
 import com.moulberry.axiom.integration.Integration;
@@ -13,7 +14,6 @@ import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.entity.Entity;
@@ -72,7 +72,7 @@ public class ManipulateEntityPacketListener implements PacketHandler {
             PassengerManipulation passengerManipulation = friendlyByteBuf.readEnum(PassengerManipulation.class);
             List<UUID> passengers = List.of();
             if (passengerManipulation == PassengerManipulation.ADD_LIST || passengerManipulation == PassengerManipulation.REMOVE_LIST) {
-                passengers = friendlyByteBuf.readCollection(plugin.limitCollection(ArrayList::new), buffer -> buffer.readUUID());
+                passengers = NetworkHelper.readList(friendlyByteBuf, buffer -> buffer.readUUID(), plugin.getPacketCollectionReadLimit());
             }
 
             return new ManipulateEntry(uuid, relativeMovementSet, position, yaw, pitch, nbt,
@@ -83,7 +83,7 @@ public class ManipulateEntityPacketListener implements PacketHandler {
     private static final Rotation[] ROTATION_VALUES = Rotation.values();
 
     @Override
-    public void onReceive(Player player, RegistryFriendlyByteBuf friendlyByteBuf) {
+    public void onReceive(Player player, FriendlyByteBuf friendlyByteBuf) {
         if (!this.plugin.canUseAxiom(player, AxiomPermission.ENTITY_MANIPULATE)) {
             return;
         }
@@ -92,8 +92,7 @@ public class ManipulateEntityPacketListener implements PacketHandler {
             return;
         }
 
-        List<ManipulateEntry> entries = friendlyByteBuf.readCollection(this.plugin.limitCollection(ArrayList::new),
-                buf -> ManipulateEntry.read(buf, player, this.plugin));
+        List<ManipulateEntry> entries = NetworkHelper.readList(friendlyByteBuf, buf -> ManipulateEntry.read(buf, player, this.plugin), this.plugin.getPacketCollectionReadLimit());
 
         ServerLevel serverLevel = ((CraftWorld)player.getWorld()).getHandle();
 

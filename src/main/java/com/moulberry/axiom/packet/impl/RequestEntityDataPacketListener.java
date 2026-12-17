@@ -1,6 +1,7 @@
 package com.moulberry.axiom.packet.impl;
 
 import com.moulberry.axiom.AxiomPaper;
+import com.moulberry.axiom.NetworkHelper;
 import com.moulberry.axiom.VersionHelper;
 import com.moulberry.axiom.integration.Integration;
 import com.moulberry.axiom.packet.PacketHandler;
@@ -9,7 +10,6 @@ import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -32,7 +32,7 @@ public class RequestEntityDataPacketListener implements PacketHandler {
     }
 
     @Override
-    public void onReceive(org.bukkit.entity.Player bukkitPlayer, RegistryFriendlyByteBuf friendlyByteBuf) {
+    public void onReceive(org.bukkit.entity.Player bukkitPlayer, FriendlyByteBuf friendlyByteBuf) {
         ServerPlayer player = ((CraftPlayer)bukkitPlayer).getHandle();
         long id = friendlyByteBuf.readLong();
 
@@ -47,7 +47,7 @@ public class RequestEntityDataPacketListener implements PacketHandler {
             return;
         }
 
-        List<UUID> request = friendlyByteBuf.readCollection(this.plugin.limitCollection(ArrayList::new), buf -> buf.readUUID());
+        List<UUID> request = NetworkHelper.readList(friendlyByteBuf, buf -> buf.readUUID(), this.plugin.getPacketCollectionReadLimit());
         ServerLevel serverLevel = player.level();
 
         // Kept well under Velocity's observed plugin-message size limit (~229KB for a
@@ -107,7 +107,7 @@ public class RequestEntityDataPacketListener implements PacketHandler {
         FriendlyByteBuf friendlyByteBuf = new FriendlyByteBuf(Unpooled.buffer());
         friendlyByteBuf.writeLong(id);
         friendlyByteBuf.writeBoolean(finished);
-        friendlyByteBuf.writeMap(map, (buf, uuid) -> buf.writeUUID(uuid), (buf, nbt) -> buf.writeNbt(nbt));
+        NetworkHelper.writeMap(friendlyByteBuf, map, (buf, uuid) -> buf.writeUUID(uuid), (buf, nbt) -> buf.writeNbt(nbt));
 
         byte[] bytes = ByteBufUtil.getBytes(friendlyByteBuf);
         VersionHelper.sendCustomPayload(player, RESPONSE_ID, bytes);

@@ -43,6 +43,12 @@ blacklist-world-regex: ""
 # Block buffer rate-limit (in chunk sections per second), 0 = default limit
 block-buffer-rate-limit: 0
 
+# Tunnel split size
+tunnel-split-size: 31000
+
+# Maximum tunnel packet size
+maximum-tunnel-packet-size: 2097152
+
 # Log large block buffer changes
 log-large-block-buffer-changes: false
 
