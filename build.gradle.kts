@@ -10,7 +10,7 @@ plugins {
 var modVersion = "6.0.1"
 
 group = "com.moulberry.axiom"
-version = "6.0.1+26.4-valthorne.1"
+version = "6.0.1+26.4-valthorne.2"
 description = "Serverside component for Axiom on Paper"
 
 java {

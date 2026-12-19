@@ -33,6 +33,7 @@ import org.jetbrains.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class SpawnEntityPacketListener implements PacketHandler {
@@ -47,6 +48,27 @@ public class SpawnEntityPacketListener implements PacketHandler {
     }
 
     private static final Rotation[] ROTATION_VALUES = Rotation.values();
+
+    private CompletableFuture<CompoundTag> saveEntityAsync(ServerLevel serverLevel, @Nullable UUID uuid) {
+        if (uuid == null) {
+            return null;
+        }
+        Entity entity = serverLevel.getEntity(uuid);
+        if (entity == null) {
+            return null;
+        }
+
+        CompletableFuture<CompoundTag> future = new CompletableFuture<>();
+        entity.getBukkitEntity().getScheduler().run(this.plugin, task -> {
+            try {
+                var valueOutput = TagValueOutput.createWithContext(ProblemReporter.DISCARDING, entity.registryAccess());
+                future.complete(entity.saveAsPassenger(valueOutput) ? valueOutput.buildResult() : null);
+            } catch (Throwable ex) {
+                future.complete(null);
+            }
+        }, () -> future.complete(null));
+        return future;
+    }
 
     @Override
     public void onReceive(Player player, FriendlyByteBuf friendlyByteBuf) {
@@ -81,22 +103,21 @@ public class SpawnEntityPacketListener implements PacketHandler {
             int cx = blockPos.getX() >> 4;
             int cz = blockPos.getZ() >> 4;
 
-            Bukkit.getRegionScheduler().run(this.plugin, player.getWorld(), cx, cz, t -> {
+            // Folia: la entidad de origen se serializa en su propio hilo antes de spawnear en la region destino
+            final CompletableFuture<CompoundTag> copyFuture = this.saveEntityAsync(serverLevel, entry.copyFrom);
+
+            Runnable spawnTask = () -> Bukkit.getRegionScheduler().run(this.plugin, player.getWorld(), cx, cz, t -> {
                 if (serverLevel.getEntity(entry.newUuid) != null) return;
 
                 CompoundTag tag = entry.tag == null ? new CompoundTag() : entry.tag;
 
                 NbtSanitization.sanitizeEntity(tag);
 
-                if (entry.copyFrom != null) {
-                    Entity entityCopyFrom = serverLevel.getEntity(entry.copyFrom);
-                    if (entityCopyFrom != null) {
-                        var valueOutput = TagValueOutput.createWithContext(ProblemReporter.DISCARDING, entityCopyFrom.registryAccess());
-                        CompoundTag saved = entityCopyFrom.saveAsPassenger(valueOutput) ? valueOutput.buildResult() : null;
-                        if (saved != null) {
-                            saved.remove("Dimension");
-                            tag = tag.merge(saved);
-                        }
+                if (copyFuture != null) {
+                    CompoundTag saved = copyFuture.getNow(null);
+                    if (saved != null) {
+                        saved.remove("Dimension");
+                        tag = tag.merge(saved);
                     }
                 }
 
@@ -144,6 +165,12 @@ public class SpawnEntityPacketListener implements PacketHandler {
                     }
                 }
             });
+
+            if (copyFuture != null) {
+                copyFuture.whenComplete((ignored, error) -> spawnTask.run());
+            } else {
+                spawnTask.run();
+            }
         }
     }
 

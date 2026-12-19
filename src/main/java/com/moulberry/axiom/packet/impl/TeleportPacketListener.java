@@ -61,8 +61,9 @@ public class TeleportPacketListener implements PacketHandler {
         Bukkit.getPluginManager().callEvent(teleportEvent);
         if (teleportEvent.isCancelled()) return;
 
-        // Do teleport
-        player.teleport(new Location(world, x, y, z, yRot, xRot));
+        // Do teleport. Folia: el teleport sincrono esta prohibido bajo region threading
+        // ("Must use teleportAsync while in region threading"), asi que siempre asincrono.
+        player.teleportAsync(new Location(world, x, y, z, yRot, xRot));
     }
 
 }

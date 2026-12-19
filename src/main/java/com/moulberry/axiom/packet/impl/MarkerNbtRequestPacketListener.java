@@ -41,14 +41,17 @@ public class MarkerNbtRequestPacketListener implements PacketHandler {
 
         Entity entity = serverLevel.getEntity(uuid);
         if (entity instanceof Marker marker) {
-            CompoundTag data = MarkerData.getData(marker);
+            // Folia: el marcador se lee desde el hilo de su propia region
+            marker.getBukkitEntity().getScheduler().run(this.plugin, task -> {
+                CompoundTag data = MarkerData.getData(marker);
 
-            FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
-            buf.writeUUID(uuid);
-            buf.writeNbt(data);
+                FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
+                buf.writeUUID(uuid);
+                buf.writeNbt(data);
 
-            byte[] bytes = ByteBufUtil.getBytes(buf);
-            VersionHelper.sendCustomPayload(player, "axiom:marker_nbt_response", bytes);
+                byte[] bytes = ByteBufUtil.getBytes(buf);
+                VersionHelper.sendCustomPayload(player, "axiom:marker_nbt_response", bytes);
+            }, null);
         }
     }
 

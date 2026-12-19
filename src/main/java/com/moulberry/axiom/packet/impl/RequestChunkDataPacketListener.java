@@ -123,6 +123,10 @@ public class RequestChunkDataPacketListener implements PacketHandler {
 
                 int distance = Math.abs(playerSectionX - chunkX) + Math.abs(playerSectionZ - chunkZ);
                 boolean canLoad = distance < maxChunkLoadDistance;
+                // Folia: un chunk cargado de otra region no se puede leer desde este hilo, se delega a su region
+                if (!canLoad && level.getChunkIfLoaded(chunkX, chunkZ) != null && !org.bukkit.Bukkit.isOwnedByCurrentRegion(level.getWorld(), chunkX, chunkZ)) {
+                    canLoad = true;
+                }
 
                 if (!canLoad) {
                     LevelChunk chunk = level.getChunkIfLoaded(chunkX, chunkZ);
@@ -162,6 +166,9 @@ public class RequestChunkDataPacketListener implements PacketHandler {
 
                 int distance = Math.abs(playerSectionX - sx) + Math.abs(playerSectionZ - sz);
                 boolean canLoad = distance < maxChunkLoadDistance;
+                if (!canLoad && level.getChunkIfLoaded(sx, sz) != null && !org.bukkit.Bukkit.isOwnedByCurrentRegion(level.getWorld(), sx, sz)) {
+                    canLoad = true;
+                }
 
                 if (!canLoad) {
                     LevelChunk chunk = level.getChunkIfLoaded(sx, sz);

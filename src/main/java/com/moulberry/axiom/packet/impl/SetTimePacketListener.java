@@ -12,6 +12,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.Level;
 import org.bukkit.Bukkit;
+import org.bukkit.World;
 import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.entity.Player;
 
@@ -53,7 +54,12 @@ public class SetTimePacketListener implements PacketHandler {
         if (timeChangeEvent.isCancelled()) return;
 
         // Change time
-        if (time != null) player.getWorld().setTime(time);
+        // Folia: la hora del mundo pertenece a la region global
+        if (time != null) {
+            World timeWorld = player.getWorld();
+            long newTime = time;
+            Bukkit.getGlobalRegionScheduler().execute(this.plugin, () -> timeWorld.setTime(newTime));
+        }
 
         // Gamerule changes must happen on the global region scheduler on Folia
         if (freezeTime != null) {

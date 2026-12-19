@@ -28,7 +28,6 @@ import io.netty.buffer.Unpooled;
 import io.papermc.paper.event.player.PlayerFailMoveEvent;
 import io.papermc.paper.event.world.WorldGameRuleChangeEvent;
 import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents;
-import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -90,7 +89,7 @@ public class AxiomPaper extends JavaPlugin implements Listener {
     private final Map<UUID, PlotSquaredIntegration.PlotBounds> lastPlotBoundsForPlayers = new ConcurrentHashMap<>();
     private final Set<UUID> noPhysicalTriggerPlayers = ConcurrentHashMap.newKeySet();
     private final OperationQueue operationQueue = new OperationQueue();
-    private final Object2IntOpenHashMap<UUID> availableDispatchSends = new Object2IntOpenHashMap<>();
+    private final Map<UUID, Integer> availableDispatchSends = new ConcurrentHashMap<>();
     public Configuration configuration;
 
     public IdMapper<BlockState> allowedBlockRegistry = null;
@@ -381,74 +380,38 @@ public class AxiomPaper extends JavaPlugin implements Listener {
         }
 
         this.checkAxiomEnableDisableTimer += 1;
-        if (this.checkAxiomEnableDisableTimer >= 20) {
+        boolean fullCheck = this.checkAxiomEnableDisableTimer >= 20;
+        if (fullCheck) {
             this.checkAxiomEnableDisableTimer = 0;
+        }
 
-            // Players can finish their handshake on a region thread while this runs,
-            // so only players that were already active here may be deactivated below
-            Set<UUID> previouslyActiveAxiomPlayers = new HashSet<>(this.activeAxiomPlayers);
-            Set<UUID> stillActiveAxiomPlayers = new HashSet<>();
-            Set<UUID> allPlayers = new HashSet<>();
-
-            for (Player player : Bukkit.getServer().getOnlinePlayers()) {
-                UUID uuid = player.getUniqueId();
-                allPlayers.add(player.getUniqueId());
-
-                if (this.activeAxiomPlayers.contains(uuid)) {
-                    if (!this.hasPermission(player, AxiomPermission.USE)) {
-                        FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
-                        buf.writeBoolean(false);
-                        VersionHelper.sendCustomPayload(player, "axiom:enable", ByteBufUtil.getBytes(buf));
-                    } else {
-                        stillActiveAxiomPlayers.add(uuid);
-                        tickPlayer(player, true);
-                    }
-                } else if (this.hasPermission(player, AxiomPermission.USE)) {
-                    if (!this.pendingHandshakeIds.containsKey(uuid)) {
-                        long id = ThreadLocalRandom.current().nextLong();
-                        if (id == 0) {
-                            id += 1;
-                        }
-
-                        FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
-                        buf.writeLong(id);
-                        VersionHelper.sendCustomPayload(player, "axiom:hello", ByteBufUtil.getBytes(buf));
-
-                        this.pendingHandshakeIds.put(uuid, id);
-                        this.sentDisableReasonPlayers.remove(uuid);
-                    }
-                } else if (!sentDisableReasonPlayers.contains(uuid)) {
-                    String message = "You don't have permission to use Axiom. Give yourself /op or axiom.default (if using a permission plugin)";
-
-                    this.sendGoodbyeReason(player, message);
-
-                    pendingHandshakeIds.remove(uuid);
-                    sentDisableReasonPlayers.add(uuid);
-                }
+        // Folia: el estado de un jugador (permisos, mundo, posicion...) solo se puede tocar desde el hilo de
+        // su region, asi que el trabajo por jugador se delega en su EntityScheduler en vez de hacerse aqui.
+        Set<UUID> onlinePlayers = fullCheck ? new HashSet<>() : null;
+        for (Player player : Bukkit.getServer().getOnlinePlayers()) {
+            UUID uuid = player.getUniqueId();
+            if (fullCheck) {
+                onlinePlayers.add(uuid);
+            } else if (!this.activeAxiomPlayers.contains(uuid)) {
+                continue;
             }
 
-            this.pendingHandshakeIds.keySet().retainAll(allPlayers);
-            this.sentDisableReasonPlayers.retainAll(allPlayers);
+            player.getScheduler().run(this, task -> this.tickOnlinePlayer(player, fullCheck), null);
+        }
 
-            previouslyActiveAxiomPlayers.removeAll(stillActiveAxiomPlayers);
-            Set<UUID> deactivated = previouslyActiveAxiomPlayers;
-
-            this.activeAxiomPlayers.removeAll(deactivated);
-            this.tunnelPendingBuffers.keySet().removeAll(deactivated);
-            this.skipCurrentTunnelPacket.removeAll(deactivated);
-            this.availableDispatchSends.keySet().removeAll(deactivated);
-            this.playerRestrictions.keySet().removeAll(deactivated);
-            this.playerBlockRegistry.keySet().removeIf(uuid -> !allPlayers.contains(uuid) || deactivated.contains(uuid));
-            this.playerProtocolVersion.keySet().removeIf(uuid -> !allPlayers.contains(uuid) || deactivated.contains(uuid));
-            this.lastPlotBoundsForPlayers.keySet().removeAll(deactivated);
-            this.noPhysicalTriggerPlayers.removeAll(deactivated);
-        } else {
-            for (UUID uuid : this.activeAxiomPlayers) {
-                Player player = Bukkit.getPlayer(uuid);
-                if (player != null) {
-                    tickPlayer(player, false);
-                }
-            }
+        if (fullCheck) {
+            this.pendingHandshakeIds.keySet().retainAll(onlinePlayers);
+            this.sentDisableReasonPlayers.retainAll(onlinePlayers);
+            this.playerBlockRegistry.keySet().removeIf(uuid -> !onlinePlayers.contains(uuid));
+            this.playerProtocolVersion.keySet().removeIf(uuid -> !onlinePlayers.contains(uuid));
+            this.activeAxiomPlayers.retainAll(onlinePlayers);
+            this.tunnelPendingBuffers.keySet().retainAll(onlinePlayers);
+            this.skipCurrentTunnelPacket.retainAll(onlinePlayers);
+            this.availableDispatchSends.keySet().retainAll(onlinePlayers);
+            this.playerRestrictions.keySet().retainAll(onlinePlayers);
+            this.lastPlotBoundsForPlayers.keySet().retainAll(onlinePlayers);
+            this.noPhysicalTriggerPlayers.retainAll(onlinePlayers);
+            this.playerPermissions.keySet().retainAll(onlinePlayers);
         }
 
         this.operationQueue.tick();
@@ -458,6 +421,64 @@ public class AxiomPaper extends JavaPlugin implements Listener {
         ImplServerCustomBlocks.tick();
         ImplServerCustomDisplays.tick();
         ImplAxiomHiddenEntities.tick();
+    }
+
+    /**
+     * Se ejecuta en el hilo de region del jugador (EntityScheduler).
+     */
+    private void tickOnlinePlayer(Player player, boolean fullCheck) {
+        UUID uuid = player.getUniqueId();
+
+        if (!fullCheck) {
+            if (this.activeAxiomPlayers.contains(uuid)) {
+                this.tickPlayer(player, false);
+            }
+            return;
+        }
+
+        if (this.activeAxiomPlayers.contains(uuid)) {
+            if (!this.hasPermission(player, AxiomPermission.USE)) {
+                FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
+                buf.writeBoolean(false);
+                VersionHelper.sendCustomPayload(player, "axiom:enable", ByteBufUtil.getBytes(buf));
+                this.deactivatePlayer(uuid);
+            } else {
+                this.tickPlayer(player, true);
+            }
+        } else if (this.hasPermission(player, AxiomPermission.USE)) {
+            if (!this.pendingHandshakeIds.containsKey(uuid)) {
+                long id = ThreadLocalRandom.current().nextLong();
+                if (id == 0) {
+                    id += 1;
+                }
+
+                FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
+                buf.writeLong(id);
+                VersionHelper.sendCustomPayload(player, "axiom:hello", ByteBufUtil.getBytes(buf));
+
+                this.pendingHandshakeIds.put(uuid, id);
+                this.sentDisableReasonPlayers.remove(uuid);
+            }
+        } else if (!this.sentDisableReasonPlayers.contains(uuid)) {
+            String message = "You don't have permission to use Axiom. Give yourself /op or axiom.default (if using a permission plugin)";
+
+            this.sendGoodbyeReason(player, message);
+
+            this.pendingHandshakeIds.remove(uuid);
+            this.sentDisableReasonPlayers.add(uuid);
+        }
+    }
+
+    private void deactivatePlayer(UUID uuid) {
+        this.activeAxiomPlayers.remove(uuid);
+        this.tunnelPendingBuffers.remove(uuid);
+        this.skipCurrentTunnelPacket.remove(uuid);
+        this.availableDispatchSends.remove(uuid);
+        this.playerRestrictions.remove(uuid);
+        this.playerBlockRegistry.remove(uuid);
+        this.playerProtocolVersion.remove(uuid);
+        this.lastPlotBoundsForPlayers.remove(uuid);
+        this.noPhysicalTriggerPlayers.remove(uuid);
     }
 
     public void sendGoodbyeReason(Player player, String message) {
@@ -691,7 +712,7 @@ public class AxiomPaper extends JavaPlugin implements Listener {
             this.availableDispatchSends.put(player.getUniqueId(), allowedDispatchSendsPerSecond*20);
             sendUpdateAvailableDispatchSends(player, allowedDispatchSendsPerSecond, allowedDispatchSendsPerSecond);
         } else {
-            int previousAllowed20 = this.availableDispatchSends.getInt(player.getUniqueId());
+            int previousAllowed20 = this.availableDispatchSends.get(player.getUniqueId());
             int newAllowed20 = Math.min(allowedDispatchSendsPerSecond*20, previousAllowed20 + allowedDispatchSendsPerSecond);
             this.availableDispatchSends.put(player.getUniqueId(), newAllowed20);
 
@@ -902,16 +923,17 @@ public class AxiomPaper extends JavaPlugin implements Listener {
         return this.playerBlockRegistry.getOrDefault(uuid, this.allowedBlockRegistry);
     }
 
-    private final WeakHashMap<World, ServerWorldPropertiesRegistry> worldProperties = new WeakHashMap<>();
+    private final Map<World, ServerWorldPropertiesRegistry> worldProperties = java.util.Collections.synchronizedMap(new WeakHashMap<>());
 
     public @Nullable ServerWorldPropertiesRegistry getWorldPropertiesIfPresent(World world) {
         return worldProperties.get(world);
     }
 
     public @Nullable ServerWorldPropertiesRegistry getOrCreateWorldProperties(World world) {
-        if (worldProperties.containsKey(world)) {
-            return worldProperties.get(world);
-        } else {
+        synchronized (worldProperties) {
+            if (worldProperties.containsKey(world)) {
+                return worldProperties.get(world);
+            }
             ServerWorldPropertiesRegistry properties = createWorldProperties(world);
             worldProperties.put(world, properties);
             return properties;

@@ -18,16 +18,23 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.WeakHashMap;
 
 public class ImplAxiomHiddenEntities {
 
-    private static final Set<Marker> hiddenMarkers = Collections.newSetFromMap(new WeakHashMap<>());
-    private static final Map<Object, UUID> hiddenDisplays = new WeakHashMap<>();
-    private static final Set<UUID> lastSentHiddenDisplays = new HashSet<>();
+    private static final Set<Marker> hiddenMarkers = Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private static final Map<Object, UUID> hiddenDisplays = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Set<UUID> lastSentHiddenDisplays = ConcurrentHashMap.newKeySet();
 
-    private static boolean resendIgnoredDisplays = false;
-    private static boolean hasSentIgnoredDisplaysToAPlayer = false;
+    private static volatile boolean resendIgnoredDisplays = false;
+    private static volatile boolean hasSentIgnoredDisplaysToAPlayer = false;
+
+    private static List<UUID> snapshotHiddenDisplays() {
+        synchronized (hiddenDisplays) {
+            return new ArrayList<>(hiddenDisplays.values());
+        }
+    }
 
     public static boolean isMarkerHidden(Marker marker) {
         return hiddenMarkers.contains(marker);
@@ -56,7 +63,7 @@ public class ImplAxiomHiddenEntities {
             resendIgnoredDisplays = false;
 
             lastSentHiddenDisplays.clear();
-            lastSentHiddenDisplays.addAll(hiddenDisplays.values());
+            lastSentHiddenDisplays.addAll(snapshotHiddenDisplays());
 
             List<ServerPlayer> players = new ArrayList<>();
 
@@ -84,7 +91,7 @@ public class ImplAxiomHiddenEntities {
 
         if (!hiddenDisplays.isEmpty()) {
             FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
-            NetworkHelper.writeCollection(buf, hiddenDisplays.values(), (buffer, uuid) -> buffer.writeUUID(uuid));
+            NetworkHelper.writeCollection(buf, snapshotHiddenDisplays(), (buffer, uuid) -> buffer.writeUUID(uuid));
             VersionHelper.sendCustomPayloadToAll(players, "axiom:ignore_display_entities", ByteBufUtil.getBytes(buf));
         }
     }

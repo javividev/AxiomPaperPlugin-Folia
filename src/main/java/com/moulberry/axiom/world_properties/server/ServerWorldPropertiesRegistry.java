@@ -100,13 +100,16 @@ public class ServerWorldPropertiesRegistry {
             List.of("axiom.editorui.window.world_properties.rain_weather", "axiom.editorui.window.world_properties.thunder_weather")
     ), world -> 0, (player, world, index) -> {
         ServerLevel serverLevel = ((CraftWorld)world).getHandle();
-        if (index == 0) {
-            serverLevel.getServer().setWeatherParameters(serverLevel, ServerLevel.RAIN_DELAY.sample(serverLevel.getRandom()), 0, false, false);
-        } else if (index == 1) {
-            serverLevel.getServer().setWeatherParameters(serverLevel, 0, ServerLevel.RAIN_DURATION.sample(serverLevel.getRandom()), true, false);
-        } else if (index == 2) {
-            serverLevel.getServer().setWeatherParameters(serverLevel, 0, ServerLevel.THUNDER_DURATION.sample(serverLevel.getRandom()), true, true);
-        }
+        // Folia: el clima pertenece a la region global, no al hilo del jugador
+        Bukkit.getGlobalRegionScheduler().execute(AxiomPaper.PLUGIN, () -> {
+            if (index == 0) {
+                serverLevel.getServer().setWeatherParameters(serverLevel, ServerLevel.RAIN_DELAY.sample(serverLevel.getRandom()), 0, false, false);
+            } else if (index == 1) {
+                serverLevel.getServer().setWeatherParameters(serverLevel, 0, ServerLevel.RAIN_DURATION.sample(serverLevel.getRandom()), true, false);
+            } else if (index == 2) {
+                serverLevel.getServer().setWeatherParameters(serverLevel, 0, ServerLevel.THUNDER_DURATION.sample(serverLevel.getRandom()), true, true);
+            }
+        });
         return PropertyUpdateResult.UPDATE_WITHOUT_SYNC;
     });
 
